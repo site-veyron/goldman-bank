@@ -131,18 +131,39 @@ const acc = () => me.accounts.find(a => a.id === cur) || me.accounts[0];
 const isOwner = () => acc() && acc().role === 'owner';
 
 // ---------- Connexion ----------
-function authView(msg, mode) {
+let codeRes = null, codeVal = '';
+const codeField = go => `<input id="cc" placeholder="XXXX-XXXX" maxlength="9" autocomplete="off" style="text-align:center;letter-spacing:3px;text-transform:uppercase" ${go ? 'onkeydown="if(event.key===\'Enter\')codeCheck()"' : ''}>`;
+function authView(msg) {
   $('#app').classList.remove('home');
   if (!sb) return configView();
-  const su = mode === 'signup';
-  $('#who').innerHTML = '';
-  $('#app').innerHTML = `<div class="card c"><img class="big" src="${LOGO}" alt=""><h2>${su ? 'Ouvrir mon compte' : 'Connexion'}</h2>
-    <input id="nm" placeholder="Nom RP" autocomplete="family-name"><input id="pn" placeholder="Prénom RP" autocomplete="given-name"><input id="pw" type="password" placeholder="Mot de passe (6 caractères min.)">
-    <div class="row"><button onclick="auth(${su})">${su ? 'Continuer' : 'Se connecter'}</button></div>
-    <p class="mut">${esc(msg || '')}</p><p class="mut">${su ? 'Déjà client ?' : 'Pas encore de compte ?'} <a href="#" onclick="authView('', '${su ? 'login' : 'signup'}');return false" style="color:var(--gold)">${su ? 'Se connecter' : 'Ouvrir mon compte'}</a></p>
-    ${su ? '' : '<p class="mut"><a href="#" onclick="resetView();return false" style="color:var(--gold)">Mot de passe oublié ?</a></p>'}<button class="g" onclick="homeView()">← Retour à l'accueil</button></div>
-    ${su ? '' : `<div class="card c"><h2>${ic('admin')}Accès admin</h2><p class="mut">Sans compte : entre simplement le code admin. La session reste connectée sur cet appareil.</p>
-    <input id="ac" type="password" placeholder="Code admin" onkeydown="if(event.key==='Enter')adminLogin()"><button onclick="adminLogin()">${ic('admin')}Entrer</button></div>`}`;
+  $('#who').innerHTML = ''; codeRes = null;
+  $('#app').innerHTML = `<div class="card c"><img class="big" src="${LOGO}" alt=""><h2>Accéder à mon compte</h2>
+    <p class="mut">En jeu, tape <b>/banque</b> : tu reçois ton code client. Entre-le ici, ton nom est détecté depuis le jeu.</p>
+    ${codeField(true)}<div class="row"><button onclick="codeCheck()">Continuer</button></div><p class="mut">${esc(msg || '')}</p>
+    <button class="g" onclick="homeView()">← Retour à l'accueil</button></div>
+    <div class="card c"><h2>${ic('admin')}Accès admin</h2><p class="mut">Sans compte : entre simplement le code admin. La session reste connectée sur cet appareil.</p>
+    <input id="ac" type="password" placeholder="Code admin" onkeydown="if(event.key==='Enter')adminLogin()"><button onclick="adminLogin()">${ic('admin')}Entrer</button></div>`;
+}
+async function codeCheck() {
+  codeVal = val('cc'); if (!codeVal.trim()) return;
+  const r = await rpc('site_code_preview', {p_code: codeVal}); if (!r) return;
+  codeRes = r;
+  $('#app').innerHTML = `<div class="card c"><img class="big" src="${LOGO}" alt=""><h2>Bonjour ${esc(r.name || 'joueur')}</h2><p class="mut">Nom détecté depuis le jeu.</p>
+    ${r.accepted ? '' : `<label class="chk" style="text-align:left"><input type="checkbox" id="ca"><span>J’accepte que mes comptes et mes transactions puissent être consultés et surveillés par la banque dans le cadre d’une enquête ou de la lutte contre la fraude.</span></label>`}
+    <div class="row"><button onclick="codeLogin()">C’est moi, me connecter</button></div><button class="g" onclick="authView()">← Autre code</button></div>`;
+}
+async function codeLogin() {
+  if (!codeRes.accepted && !$('#ca').checked) return toast('Tu dois accepter les conditions pour continuer.');
+  const {data: {session}} = await sb.auth.getSession();
+  if (!session) {
+    const {error} = await sb.auth.signInAnonymously();
+    if (error) return toast(/anonymous/i.test(error.message) ? 'Active « Allow anonymous sign-ins » dans Supabase (Authentication > Sign In / Providers).' : error.message);
+  }
+  if (await rpc('site_code_login', {p_code: codeVal, p_accept: true})) load();
+}
+async function codeAdmin() {
+  const c = val('cc'), r = await rpc('site_code_preview', {p_code: c}); if (!r) return;
+  if ((r.accepted || confirm('J’accepte que mes comptes et mes transactions puissent être surveillés par la banque (enquête / fraude).')) && await rpc('site_code_login', {p_code: c, p_accept: true})) load();
 }
 function resetView() {
   $('#app').innerHTML = `<div class="card c"><img class="big" src="${LOGO}" alt=""><h2>Mot de passe oublié</h2><p class="mut">Entre ton nom RP, ton prénom RP, ton code de récupération (noté à l'ouverture du compte) et un nouveau mot de passe.</p>
@@ -172,13 +193,13 @@ async function auth(signup) {
 }
 async function adminLogin() {
   const code = val('ac'); if (!code) return;
-  const {data: {session}} = await sb.auth.getSession(); let made = false;
+  if (!(await rpc('site_check_admin_code', {p_code: code}))) return;
+  const {data: {session}} = await sb.auth.getSession();
   if (!session) {
     const {error} = await sb.auth.signInAnonymously();
     if (error) return toast(/anonymous/i.test(error.message) ? 'Active « Allow anonymous sign-ins » dans Supabase (Authentication > Sign In / Providers).' : error.message);
-    made = true;
   }
-  if (await rpc('site_claim_admin', {p_code: code})) load(); else if (made) await sb.auth.signOut();
+  if (await rpc('site_claim_admin', {p_code: code})) load();
 }
 async function logout() { await sb.auth.signOut(); homeView(); }
 
@@ -191,12 +212,23 @@ const cardsOpen = () => Number(settings.cards_enabled ?? 0) === 1;
 const soonTag = p => p.price > 0 && !cardsOpen() ? '<span class="tag">Bientôt disponible</span>' : '';
 const annHtml = () => settings.announcement ? `<div class="ann">${esc(settings.announcement)}</div>` : '';
 const tile = (l, v, sub) => `<div class="card feat"><div class="mut">${l}</div><div class="bal" style="font-size:34px;margin:2px 0">${v}</div><div class="mut">${sub || ''}</div></div>`;
-const perksHtml = p => `<ul class="perks">${String(p.perks).split('|').map(x => `<li>${esc(x)}</li>`).join('')}</ul>`;
+const perksHtml = p => {
+  let l = String(p.perks).split('|');
+  if ('daily_limit' in p) {   // lignes calculées depuis les réglages admin (toujours à jour)
+    l = l.filter(x => !/plafond|cashback/i.test(x));
+    l.unshift(p.daily_limit ? `Plafond de virement : ${eur(p.daily_limit)} par jour` : 'Aucun plafond de virement, de retrait ni de dépenses');
+    if (p.cashback_bonus > 0) l.push(`+${pc(p.cashback_bonus)} de cashback chez les partenaires`);
+    if (p.savings_rate > 0) l.push(`Livret d’épargne : ${pc(p.savings_rate)} par mois`);
+  }
+  return `<ul class="perks">${l.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`;
+};
 const priceHtml = p => p.price > 0 ? `${eur(p.price)}<span class="mut">à l'ouverture, puis ${eur(p.monthly_price ?? p.price)} / mois</span>` : 'Gratuite';
 const planCards = l => l.map(p => `<div class="card plan ${p.plan === 'golden' ? 'sel' : ''}"><h2>${ic('upgrade')}${esc(p.label)}</h2><div class="price">${priceHtml(p)}</div>${soonTag(p)}${perksHtml(p)}</div>`).join('');
-const FEATS = [['people', 'Comptes personnels', 'Un compte par joueur, avec son IBAN, ouvert en quelques secondes.'], ['stadium', 'Comptes entreprise', 'Gère le compte de ton entreprise et ajoute tes employés en quelques clics.'],
+const FEATS = [['people', 'Comptes personnels', 'Un compte par joueur, créé automatiquement à son arrivée sur le serveur.'], ['stadium', 'Comptes entreprise', 'Ton entreprise du jeu apparaît toute seule dans ton espace. Ajoute tes employés en quelques clics.'],
   ['people-right', 'Virements instantanés', 'Envoie de l\'argent à un autre IBAN ou à une entreprise, en quelques clics.'], ['new-document', 'Crédits', 'Un crédit perso ou entreprise, avec un taux clair et un remboursement simple.'],
-  ['stats', 'Suivi en direct', 'Ton solde et tes transactions sont mis à jour en temps réel.'], ['admin', 'Sécurisé', 'Chaque opération est vérifiée et enregistrée par la banque.']];
+  ['stats', 'Suivi en direct', 'Ton solde et tes transactions sont mis à jour en temps réel.'], ['admin', 'Sécurisé', 'Chaque opération est vérifiée et enregistrée par la banque.'],
+  ['save', "Livret d'épargne", "Mets de l'argent de côté et touche des intérêts chaque mois, selon ta carte."], ['gold-bar', 'Cashback partenaires', 'Paie chez nos entreprises partenaires et récupère un pourcentage de ton achat.'],
+  ['people', 'Paie des employés', 'Le titulaire d\'une entreprise paie tous ses employés en un clic.']];
 const eur = n => Number(n).toLocaleString('fr-FR') + ' ' + CUR;
 const pc = n => String(n).replace('.', ',') + ' %';
 [20, 12.5, 5].forEach((t, k) => DEFAULT_PLANS[k].tax_rate = t);
@@ -205,22 +237,22 @@ async function homeView() {
   $('#app').classList.add('home');
   $('#who').innerHTML = `<span class="pills"><a class="pill on" href="#top">Accueil</a><a class="pill" href="#services">Services</a><a class="pill" href="#cartes">Cartes</a><a class="pill" href="#etapes">Démarrer</a></span>`;
   $('#app').innerHTML = `<div id="top"></div><div id="annbar"></div><div class="hero2 full"><div class="wrap"><div>
-    <h2>Votre argent mérite une <em>vraie banque</em>.</h2><p>Ouvrez votre compte en quelques secondes et recevez <b class="sc">30&nbsp;000&nbsp;€</b> de capital de départ. Virements, crédits et cartes, tout se gère ici.</p>
-    <div class="row"><button onclick="authView('', 'signup')">${ic('people-plus-one')}Ouvrir mon compte</button><button class="g" onclick="location.hash='#cartes'">${ic('upgrade')}Découvrir les cartes</button></div>
+    <h2>Votre argent mérite une <em>vraie banque</em>.</h2><p>Ton compte est créé automatiquement quand tu arrives sur le serveur. Retrouve ton solde du jeu, tes virements, tes crédits et tes cartes, en direct.</p>
+    <div class="row"><button onclick="authView('', 'signup')">${ic('people-plus-one')}Accéder à mon compte</button><button class="g" onclick="location.hash='#cartes'">${ic('upgrade')}Découvrir les cartes</button></div>
     <p class="mut" style="margin:-26px 0 38px">Déjà client ? <a href="#" onclick="authView();return false" style="color:var(--gold2)">Se connecter</a></p>
-    <div class="stats"><div><b class="sc">30&nbsp;000&nbsp;€</b><span>offerts à l'ouverture</span></div><div><b>3</b><span>cartes au choix</span></div><div><b>1 000 000 ${CUR}</b><span>de crédit max (Golden)</span></div></div></div>
+    <div class="stats"><div><b>En direct</b><span>synchronisé avec ton solde en jeu</span></div><div><b>3</b><span>cartes au choix</span></div><div><b>1 000 000 ${CUR}</b><span>de crédit max (Golden)</span></div></div></div>
     <div class="fan">${bcard('b1', 'Normale')}${bcard('b2', 'Premium')}${bcard('b3', 'Golden')}</div></div></div><div class="hair full"></div>
     <div class="lsec full"><div class="wrap">
     <section id="etapes"><h3>Comment ça marche</h3><p class="sub mut">Trois étapes, c'est tout.</p>
-      <div class="grid"><div class="card step"><b>1</b><h2>Crée ton espace</h2><p class="mut">Choisis ton nom RP, ton prénom RP et un mot de passe : c'est tout.</p></div>
-      <div class="card step"><b>2</b><h2>Choisis ta carte</h2><p class="mut">Normale, Premium ou Golden : ton compte est ouvert tout de suite, avec ton IBAN et ton capital de départ.</p></div>
+      <div class="grid"><div class="card step"><b>1</b><h2>Tape /banque en jeu</h2><p class="mut">Ton compte est créé tout seul à ton arrivée sur le serveur, et tu reçois ton code client.</p></div>
+      <div class="card step"><b>2</b><h2>Entre ton code ici</h2><p class="mut">Ton nom est détecté depuis le jeu : tu confirmes et tu es connecté, sans mot de passe.</p></div>
       <div class="card step"><b>3</b><h2>Gère ton argent</h2><p class="mut">Virements, crédits, cartes et suivi de tes transactions, où que tu sois.</p></div></div></section>
     <section id="services"><h3>Nos services</h3><p class="sub mut">Tout ce qu'il faut pour gérer ton argent.</p>
       <div class="grid">${FEATS.map(f => `<div class="card feat"><h2>${ic(f[0])}${f[1]}</h2><p>${f[2]}</p></div>`).join('')}</div></section>
     <section id="cartes"><h3>Nos cartes</h3><p class="sub mut">Choisis la carte qui te correspond.</p><div class="grid" id="cg">${planCards(DEFAULT_PLANS)}</div></section>
     <section id="partenaires" style="display:none"><h3>Nos partenaires cashback</h3><p class="sub mut">Paie chez nos partenaires : une partie de ton achat te revient.</p><div class="grid" id="pg"></div></section>
-    <section><div class="card" style="text-align:center;padding:38px 20px"><h3 style="text-align:center;margin:0 0 6px">Prêt à ouvrir votre compte ?</h3><p class="mut" style="margin:0 0 18px">Quelques secondes suffisent.</p>
-      <div class="row" style="justify-content:center"><button onclick="authView('', 'signup')">${ic('people-plus-one')}Ouvrir mon compte</button><button class="g" onclick="authView()">Se connecter</button></div></div></section>
+    <section><div class="card" style="text-align:center;padding:38px 20px"><h3 style="text-align:center;margin:0 0 6px">Prêt à accéder à ton compte ?</h3><p class="mut" style="margin:0 0 18px">Quelques secondes suffisent.</p>
+      <div class="row" style="justify-content:center"><button onclick="authView()">${ic('people-plus-one')}Accéder à mon compte</button></div></div></section>
     <footer>© Goldman Bank · La banque du serveur Nova Life</footer></div></div>`;
   if (sb) {
     const [pl, st, pt] = await Promise.all([sb.from('plans').select('*').order('price'), sb.from('settings').select('*').in('key', ['starting_capital', 'cards_enabled', 'announcement', 'maintenance']), sb.rpc('public_partners')]);
@@ -246,7 +278,7 @@ async function load() {
   if (!session) return homeView();
   me = await rpc('site_me'); if (!me) return;
   uMeta = session.user.user_metadata || {};
-  $('#who').innerHTML = `<span class="mut">${esc(((m) => m.prenom ? m.prenom + ' ' + m.nom : 'Accès admin')(session.user.user_metadata || {}))}</span> ${me.is_admin ? '' : `<button class="g" onclick="adminCode()">${ic('admin')}Admin</button>`}<button class="g" onclick="logout()">Déconnexion</button>`;
+  $('#who').innerHTML = `<span class="mut">${esc(((me.accounts.find(x => x.kind === 'personal') || {}).name) || 'Accès admin')}</span> ${me.is_admin ? '' : `<button class="g" onclick="adminCode()">${ic('admin')}Admin</button>`}<button class="g" onclick="logout()">Déconnexion</button>`;
   if (!me.steam && !me.is_admin) return linkView();
   const [s, p] = await Promise.all([sb.from('settings').select('*'), sb.from('plans').select('*').order('price')]);
   settings = Object.fromEntries((s.data || []).map(r => [r.key, r.value])); plans = p.data || [];
@@ -254,13 +286,7 @@ async function load() {
   if (!me.accounts.find(a => a.id === cur)) cur = me.accounts[0]?.id;
   render();
 }
-async function linkView() {
-  if (!plans.length) {
-    const [p, s] = await Promise.all([sb.from('plans').select('*').order('price'), sb.from('settings').select('*')]);
-    plans = p.data && p.data.length ? p.data : DEFAULT_PLANS; settings = Object.fromEntries((s.data || []).map(r => [r.key, r.value]));
-  }
-  $('#app').innerHTML = `<div style="max-width:900px;margin:30px auto">${linkCard()}</div>`;
-}
+function linkView() { authView('Entre ton code client actuel (tape /banque en jeu).'); }
 let pickPlan = 'basic', uMeta = {};
 function selPlan(p) {
   const q = (plans.length ? plans : DEFAULT_PLANS).find(x => x.plan === p);
@@ -274,13 +300,8 @@ async function openAcc() {
 
 // ---------- Rendu ----------
 let mode = (() => { try { return localStorage.getItem('gb-mode'); } catch (e) { return null; } })();
-const linkCard = () => `<div class="card"><h2>${ic('people-plus-one')}Ouvrir mon compte</h2>
-  <div class="row"><input id="rp" placeholder="Prénom RP" value="${esc(uMeta.prenom || '')}"><input id="rn" placeholder="Nom RP" value="${esc(uMeta.nom || '')}"></div>
-  <p class="mut" style="margin:16px 0 8px">Choisis ta carte :</p>
-  <div class="grid">${(plans.length ? plans : DEFAULT_PLANS).map(p => `<div class="card plan pc cl ${p.plan === pickPlan ? 'sel' : ''} ${p.price > 0 && !cardsOpen() ? 'off' : ''}" data-p="${p.plan}" onclick="selPlan('${p.plan}')"><h2>${ic('upgrade')}${esc(p.label)}</h2><div class="price">${priceHtml(p)}</div>${soonTag(p)}${perksHtml(p)}</div>`).join('')}</div>
-  <label class="chk"><input type="checkbox" id="c1"><span>J'accepte de recevoir mon capital de départ de <b>${eur(settings.starting_capital ?? 30000)}</b> sur mon nouveau compte. Les frais d'ouverture de la carte choisie en sont déduits.</span></label>
-  <label class="chk"><input type="checkbox" id="c2"><span>J'accepte que mes comptes et mes transactions puissent être consultés et surveillés par la banque dans le cadre d'une enquête ou de la lutte contre la fraude.</span></label>
-  <div class="row"><button onclick="openAcc()">${ic('people-plus-one')}Ouvrir mon compte</button></div></div>`;
+const linkCard = () => `<div class="card"><h2>${ic('people-plus-one')}Lier mon compte du jeu</h2><p class="mut">En jeu, tape /banque pour obtenir ton code client, puis entre-le ici.</p>
+  <div class="row">${codeField(false)}<button onclick="codeAdmin()">Lier</button></div></div>`;
 async function render() {
   const adminOn = me.is_admin && mode !== 'perso';
   mode = adminOn ? 'admin' : 'perso'; try { localStorage.setItem('gb-mode', mode); } catch (e) {}
@@ -307,13 +328,12 @@ async function bankView(el, a) {
   const {data: pt} = await sb.rpc('public_partners');
   el.innerHTML = `<div class="card hero"><div class="mut">${ic(a.kind === 'business' ? 'stadium' : 'gold-bar')}${esc(a.name)} · ${KIND[a.kind]}</div>
     <div class="bal">${fmt(a.balance)}</div><div class="chips"><span class="chip">${a.kind === 'business' ? 'ID' : 'IBAN'} ${esc(a.iban)}</span><span class="chip gold">${esc(a.plan)}</span></div></div>
-    ${a.frozen ? '<div class="card" style="border-color:var(--red)"><b class="out">Compte gelé par la banque.</b> <span class="mut">Virements, crédits et achats de cartes sont bloqués. Contacte un conseiller.</span></div>' : ''}${a.daily_limit && a.daily_limit < 1e12 ? limitCard(a) : ''}${savingsCard(a)}
+    ${a.frozen ? '<div class="card" style="border-color:var(--red)"><b class="out">Compte gelé ou en attente de validation par la banque.</b> <span class="mut">Virements, crédits et achats de cartes sont bloqués pour le moment. Si ton compte vient d’être ouvert, la banque doit le valider avant de verser ton capital de départ.</span></div>' : ''}${a.daily_limit && a.daily_limit < 1e12 ? limitCard(a) : ''}${savingsCard(a)}
     <div class="card"><h2>${ic('people-right')}Envoyer de l'argent</h2><div class="row">
     <input id="ti" placeholder="IBAN ou ID (ENT-xxxxxx)"><input id="ta" type="number" min="0" step="0.01" placeholder="Montant"><input id="tn" placeholder="Note (facultatif)">
     <button onclick="send()">${ic('people-right')}Envoyer</button></div>${Number(settings.tax_on) === 1 && a.kind !== 'business' ? `<p class="mut" style="margin:10px 0 0">Paiement à une entreprise : taxe d'achat de ${pc(a.plan_cfg?.tax_rate ?? 20)} (carte ${esc(a.plan)}) ajoutée.</p>` : ''}</div>
     ${pt && pt.length ? `<div class="card"><h2>${ic('stadium')}Partenaires cashback</h2>${pt.map(x => `<div class="tx"><div>${esc(x.name)}<div class="mut">ID : ${esc(x.id)}</div></div><b class="in">${pc(x.rate)}</b></div>`).join('')}</div>` : ''}
-    <div class="card"><h2>${ic('stats')}Transactions</h2>${txList(tx) || '<span class="mut">Aucune transaction.</span>'}</div>
-    <div class="card"><h2>Code de récupération</h2><p class="mut">Utile si tu oublies ton mot de passe. Générer un nouveau code annule l'ancien.</p><div id="rcv"></div><div class="row"><button class="g" onclick="newRecovery()">Générer un nouveau code</button></div></div>`;
+    <div class="card"><h2>${ic('stats')}Transactions</h2>${txList(tx) || '<span class="mut">Aucune transaction.</span>'}</div>`;
 }
 const txList = tx => tx.map(t => `<div class="tx"><div>${esc(t.other_name || KL[t.kind] || t.kind)}
   <span class="tag">${SRC[t.source] || t.source}</span><span class="tag">${esc(t.kind)}</span>
@@ -377,7 +397,7 @@ async function rmMember(s) { if (confirm('Retirer ce membre ?') && await rpc('si
 // ---------- Admin ----------
 async function adminView(el) {
   const [{data: accs}, {data: wr}, {data: prof}, {data: fz}, alerts, {data: msgs}, stats] = await Promise.all([sb.from('accounts').select('*').order('kind').order('name'), sb.from('account_watch').select('*'), sb.from('profiles').select('steam_id,accepted_terms_at'), sb.from('account_freeze').select('*'), rpc('site_admin_alerts'), sb.from('messages').select('*').order('id', {ascending: false}).limit(100), rpc('site_admin_stats')]);
-  const st = stats || {}, trs = (accs || []).find(x => x.is_treasury);
+  const st = stats || {}, trs = (accs || []).find(x => x.is_treasury), pend = (accs || []).filter(x => x.validated === false);
   window.frz = Object.fromEntries((fz || []).map(x => [x.account_id, x.reason])); const al = alerts || [];
   adm = accs || []; window.wmap = Object.fromEntries((wr || []).map(w => [w.account_id, w])); window.consent = Object.fromEntries((prof || []).map(x => [x.steam_id, x.accepted_terms_at]));
   const d = adm.find(x => x.id === window.admId);
@@ -392,6 +412,11 @@ async function adminView(el) {
       ${tile('Sous contrôle', (st.frozen ?? 0) + ' gelé(s)', (st.watched ?? 0) + ' sous surveillance')}</div></div>
     <div class="card"><h2>${ic('warn-triangle-filled')}Alertes anti-fraude (${al.filter(x => !x.seen).length} nouvelles)</h2>${al.length ? al.map(x => `<div class="tx"><div>${x.seen ? '' : '<span class="tag">Nouveau</span>'}<b>${ALK[x.kind] || esc(x.kind)}</b> · ${esc(x.name)} <span class="mut">${esc(x.iban)}</span>
       <div class="mut">${esc(x.detail || '')} · ${new Date(x.created_at).toLocaleString('fr-FR')}</div></div>${x.seen ? '' : `<button class="g" onclick="markSeen(${x.id})">Vu</button>`}</div>`).join('') + '<div class="row"><button class="g" onclick="markSeen()">Tout marquer comme vu</button></div>' : '<span class="mut">Aucune alerte pour le moment.</span>'}</div>
+    <div class="card"><h2>${ic('people-plus-one')}Comptes à valider (${pend.length})</h2>${pend.length ? pend.map(x => `<div class="tx"><div><b>${esc(x.name)}</b> <span class="mut">${esc(x.iban)} · ${new Date(x.created_at).toLocaleString('fr-FR')}</span><div class="mut">Carte choisie : ${esc(x.pending_plan || 'basic')}</div></div>
+      <div class="row" style="margin:0"><button onclick="validateAcc('${x.id}')">Valider</button><button class="g" onclick="rejectAcc('${x.id}')">Refuser</button></div></div>`).join('') : '<span class="mut">Aucun compte en attente.</span>'}
+    <div class="row"><label class="chk" style="margin:0"><input type="checkbox" id="so" ${Number(settings.signups_open ?? 1) === 1 ? 'checked' : ''}><span>Inscriptions ouvertes</span></label>
+      <label class="chk" style="margin:0"><input type="checkbox" id="vr" ${Number(settings.validation_required ?? 1) === 1 ? 'checked' : ''}><span>Valider chaque nouveau compte avant de verser le capital</span></label>
+      <button onclick="saveSignup()">${ic('save')}Enregistrer</button></div></div>
     <div class="card"><h2>${ic('talk')}Messages des clients (${(msgs || []).filter(m => m.status === 'open').length} en attente)</h2>${(msgs || []).length ? msgs.map(m => { const ac = (accs || []).find(x => x.id === m.account_id) || {}; return `<div class="tx" style="align-items:flex-start"><div style="flex:1"><span class="tag">${m.kind === 'waiver' ? 'Dérogation' : 'Message'}</span><b>${esc(ac.name || '?')}</b> <span class="mut">${esc(ac.iban || '')} · ${new Date(m.created_at).toLocaleString('fr-FR')}</span>${m.amount ? ' · <b>' + fmt(m.amount) + '</b>' : ''}
       <div>${esc(m.body)}</div>${m.status === 'done' ? `<div class="mut">Réponse : ${esc(m.reply || '')}${m.granted ? ' (dérogation accordée)' : ''}</div>` : `<div class="row"><input id="rp${m.id}" placeholder="Ta réponse">${m.kind === 'waiver' ? `<input id="rh${m.id}" type="number" min="1" placeholder="Heures (24)" style="max-width:120px"><button onclick="answer(${m.id}, true)">Accorder</button>` : ''}<button class="g" onclick="answer(${m.id}, false)">${m.kind === 'waiver' ? 'Refuser' : 'Répondre'}</button></div>`}</div></div>`; }).join('') : '<span class="mut">Aucun message.</span>'}</div>
     <div class="card"><h2>${ic('stadium')}Trésor et taxes d'achat</h2>${trs ? `<p class="mut">Compte « ${esc(trs.name)} » · ID ${esc(trs.iban)} · solde <b>${fmt(trs.balance)}</b>. Quand un particulier paie une entreprise, la taxe d'achat de sa carte (20 % / 12,5 % / 5 %) est ajoutée et versée ici. Retrouve ce compte en mode perso.</p>` : `<p class="mut">Aucun Trésor : les taxes ne sont pas prélevées. Il sera créé à ton nom (ouvre d'abord ton compte perso, en mode perso).</p><div class="row"><button onclick="mkTreasury()">Créer le compte Trésor</button></div>`}</div>
@@ -441,6 +466,9 @@ async function saveSettings() {
 const nz = id => val(id) === '' ? null : num(id);
 async function saveAcc(id) { if (await rpc('site_admin_account', {p_account: id, p_rate: nz('ar'), p_max: nz('am'), p_plan: null})) { toast('Compte mis à jour.'); load(); } }
 async function credit(id) { if (num('cr') && await rpc('site_admin_credit', {p_account: id, p_amount: num('cr'), p_note: val('cn') || 'Ajustement Goldman Bank'})) { toast('Solde ajusté.'); load(); } }
+async function validateAcc(id) { if (await rpc('site_admin_validate', {p_account: id})) { toast('Compte validé : capital versé.'); load(); } }
+async function rejectAcc(id) { if (confirm('Refuser et supprimer ce compte ?') && await rpc('site_admin_reject', {p_account: id})) { toast('Compte refusé.'); load(); } }
+async function saveSignup() { if (await rpc('site_admin_flag', {p_key: 'signups_open', p_on: $('#so').checked}) && await rpc('site_admin_flag', {p_key: 'validation_required', p_on: $('#vr').checked})) { toast('Inscriptions enregistrées.'); load(); } }
 async function answer(id, grant) { if (await rpc('site_admin_reply', {p_id: id, p_reply: val('rp' + id) || null, p_grant_hours: grant ? (val('rh' + id) ? parseInt(val('rh' + id)) : 24) : null})) { toast(grant ? 'Dérogation accordée.' : 'Réponse envoyée.'); load(); } }
 async function mkTreasury() { if (await rpc('site_admin_treasury')) { toast('Trésor créé : les taxes sont actives.'); load(); } }
 async function saveSite() { if (await rpc('site_admin_site', {p_announcement: val('an'), p_maintenance: $('#mt').checked})) { toast('Enregistré.'); load(); } }
