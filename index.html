@@ -314,7 +314,7 @@ async function render() {
     <select onchange="cur=this.value;render()">${me.accounts.map(x => `<option value="${x.id}" ${x.id === cur ? 'selected' : ''}>${esc(x.name)} — ${KIND[x.kind]}</option>`).join('')}</select></div>
     <nav ${adminOn ? 'style="display:none"' : ''}>${tabs.map(t => `<button class="${t[0] === tab ? 'on' : ''}" onclick="tab='${t[0]}';render()">${ic(t[2])}${t[1]}</button>`).join('')}</nav><div id="tabc"></div>`;
   const el = $('#tabc');
-  if (adminOn) return adminView(el);
+  if (adminOn) return adminView(el).then(() => givesCard(el));
   if (!a) { el.innerHTML = me.steam ? '<div class="card">Aucun compte. Connecte-toi une fois en jeu.</div>' : linkCard(); return; }
   if (tab === 'bank') return bankView(el, a);
   if (tab === 'loans') return loansView(el, a);
@@ -404,6 +404,15 @@ async function addMember() { if (await rpc('site_add_member', {p_account: cur, p
 async function rmMember(s) { if (confirm('Retirer ce membre ?') && await rpc('site_remove_member', {p_account: cur, p_steam: s})) render(); }
 
 // ---------- Admin ----------
+async function givesCard(el) {
+  const r = await rpc('site_admin_gives');
+  if (!r) return;
+  const date = d => new Date(d).toLocaleString('fr-FR');
+  el.insertAdjacentHTML('beforeend', `<div class="card"><h2>${ic('admin')}Registre des gives admin</h2>
+    <p class="mut">Dons faits en jeu (liquide) et ajouts faits depuis le site. 300 derniers.</p>
+    <div style="max-height:420px;overflow:auto">${r.map(g => `<div class="tx"><div>${esc(g.cible)}<span class="tag">${g.origine === 'jeu' ? 'En jeu' : 'Site'}</span>
+      <div class="mut">${date(g.at)}${g.detail ? ' · ' + esc(g.detail) : ''}</div></div><b>${fmt(g.amount)}</b></div>`).join('') || '<span class="mut">Aucun give enregistré.</span>'}</div></div>`);
+}
 async function adminView(el) {
   const [{data: accs}, {data: wr}, {data: prof}, {data: fz}, alerts, {data: msgs}, stats] = await Promise.all([sb.from('accounts').select('*').order('kind').order('name'), sb.from('account_watch').select('*'), sb.from('profiles').select('steam_id,accepted_terms_at'), sb.from('account_freeze').select('*'), rpc('site_admin_alerts'), sb.from('messages').select('*').order('id', {ascending: false}).limit(100), rpc('site_admin_stats')]);
   const st = stats || {}, trs = (accs || []).find(x => x.is_treasury), pend = (accs || []).filter(x => x.validated === false);
